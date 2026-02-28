@@ -64,7 +64,6 @@ enum PersistenceService {
             try FileManager.default.copyItem(at: sourceURL, to: finalURL)
             return "Music/\(finalURL.lastPathComponent)"
         } catch {
-            print("Failed to copy music file: \(error)")
             return nil
         }
     }

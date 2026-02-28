@@ -66,36 +66,28 @@ class QueueManager: ObservableObject {
 
     func advanceToNext() -> Bool {
         guard !items.isEmpty else {
-            print("[QueueManager.advanceToNext] Queue is empty — returning false")
             return false
         }
-        let prevIndex = currentIndex
         if currentIndex + 1 < items.count {
             currentIndex += 1
         } else {
             // Auto-loop: wrap to beginning
             currentIndex = 0
-            print("[QueueManager.advanceToNext] Looping: wrapped from index \(prevIndex) to 0")
         }
-        print("[QueueManager.advanceToNext] Advanced from \(prevIndex) to \(currentIndex) (count=\(items.count)), trackID=\(items[currentIndex].trackID)")
         saveQueue()
         return true
     }
 
     func goToPrevious() -> Bool {
         guard !items.isEmpty else {
-            print("[QueueManager.goToPrevious] Queue is empty — returning false")
             return false
         }
-        let prevIndex = currentIndex
         if currentIndex > 0 {
             currentIndex -= 1
         } else {
             // Auto-loop: wrap to end
             currentIndex = items.count - 1
-            print("[QueueManager.goToPrevious] Looping: wrapped from 0 to \(currentIndex)")
         }
-        print("[QueueManager.goToPrevious] Moved from \(prevIndex) to \(currentIndex) (count=\(items.count)), trackID=\(items[currentIndex].trackID)")
         saveQueue()
         return true
     }

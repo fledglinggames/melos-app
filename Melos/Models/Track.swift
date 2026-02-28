@@ -37,27 +37,12 @@ struct Track: Codable, Identifiable {
     /// Resolves the file URL — tries bookmark first, falls back to relative path for legacy tracks
     var fileURL: URL {
         if let data = bookmarkData {
-            print("[Track.fileURL] '\(title)' has bookmarkData (\(data.count) bytes), attempting resolve...")
             if let url = resolveBookmark(data) {
-                print("[Track.fileURL] '\(title)' bookmark resolved to: \(url.path)")
-                let exists = FileManager.default.fileExists(atPath: url.path)
-                print("[Track.fileURL] '\(title)' file exists at resolved path: \(exists)")
-                if !exists {
-                    print("[Track.fileURL] ⚠️ '\(title)' RESOLVED BOOKMARK BUT FILE DOES NOT EXIST at \(url.path)")
-                }
-                let readable = FileManager.default.isReadableFile(atPath: url.path)
-                print("[Track.fileURL] '\(title)' file readable: \(readable)")
                 return url
-            } else {
-                print("[Track.fileURL] ⚠️ '\(title)' BOOKMARK RESOLUTION FAILED — falling back to relativePath")
             }
-        } else {
-            print("[Track.fileURL] '\(title)' no bookmarkData, using relativePath: '\(relativePath)'")
         }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let fallbackURL = docs.appendingPathComponent(relativePath)
-        print("[Track.fileURL] '\(title)' fallback URL: \(fallbackURL.path), exists: \(FileManager.default.fileExists(atPath: fallbackURL.path))")
-        return fallbackURL
+        return docs.appendingPathComponent(relativePath)
     }
 
     /// Whether this track uses a bookmark (reference) vs a copied file
@@ -72,12 +57,8 @@ struct Track: Codable, Identifiable {
                 resolvingBookmarkData: data,
                 bookmarkDataIsStale: &isStale
             )
-            if isStale {
-                print("[Track.resolveBookmark] ⚠️ '\(title)' BOOKMARK IS STALE — URL: \(url.path)")
-            }
             return url
         } catch {
-            print("[Track.resolveBookmark] ❌ '\(title)' BOOKMARK RESOLUTION THREW ERROR: \(error)")
             return nil
         }
     }
