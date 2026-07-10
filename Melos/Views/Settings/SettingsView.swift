@@ -4,7 +4,12 @@ struct SettingsView: View {
     @EnvironmentObject var audioEngine: AudioEngine
     @EnvironmentObject var queueManager: QueueManager
     @State private var skipIntervalSeconds: Int = AppSettings.default.skipIntervalSeconds
+    @State private var confirmClearQueue: Bool = AppSettings.default.confirmClearQueue
     @State private var showClearQueueConfirmation = false
+
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+    }
 
     var body: some View {
         NavigationView {
@@ -18,14 +23,27 @@ struct SettingsView: View {
                     .onChange(of: skipIntervalSeconds) { newValue in
                         audioEngine.skipInterval = TimeInterval(newValue)
                         audioEngine.nowPlayingService?.updateSkipIntervals(TimeInterval(newValue))
-                        let settings = AppSettings(skipIntervalSeconds: newValue)
-                        PersistenceService.save(settings, to: PersistenceService.settingsURL)
+                        saveSettings()
+                    }
+                }
+
+                Section(header: Text("On Clear Queue")) {
+                    Picker("Confirm modal", selection: $confirmClearQueue) {
+                        Text("On").tag(true)
+                        Text("Off").tag(false)
+                    }
+                    .onChange(of: confirmClearQueue) { _ in
+                        saveSettings()
                     }
                 }
 
                 Section(header: Text("Queue")) {
                     Button(role: .destructive) {
-                        showClearQueueConfirmation = true
+                        if confirmClearQueue {
+                            showClearQueueConfirmation = true
+                        } else {
+                            clearQueue()
+                        }
                     } label: {
                         HStack {
                             Text("Clear Queue")
@@ -41,7 +59,7 @@ struct SettingsView: View {
                     HStack {
                         Text("Version")
                         Spacer()
-                        Text("1.0.0")
+                        Text(appVersion)
                             .foregroundColor(.secondary)
                     }
                 }
@@ -50,8 +68,7 @@ struct SettingsView: View {
             .alert("Clear Queue?", isPresented: $showClearQueueConfirmation) {
                 Button("Cancel", role: .cancel) {}
                 Button("Clear Queue", role: .destructive) {
-                    audioEngine.stop()
-                    queueManager.clearQueue()
+                    clearQueue()
                 }
             } message: {
                 Text("This will stop playback and remove all items from the queue.")
@@ -61,7 +78,18 @@ struct SettingsView: View {
         .onAppear {
             if let settings = PersistenceService.load(AppSettings.self, from: PersistenceService.settingsURL) {
                 skipIntervalSeconds = settings.skipIntervalSeconds
+                confirmClearQueue = settings.confirmClearQueue
             }
         }
+    }
+
+    private func clearQueue() {
+        audioEngine.stop()
+        queueManager.clearQueue()
+    }
+
+    private func saveSettings() {
+        let settings = AppSettings(skipIntervalSeconds: skipIntervalSeconds, confirmClearQueue: confirmClearQueue)
+        PersistenceService.save(settings, to: PersistenceService.settingsURL)
     }
 }

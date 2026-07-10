@@ -14,6 +14,9 @@ struct Track: Codable, Identifiable {
     /// Security-scoped bookmark data for referencing the original file without copying
     var bookmarkData: Data?
 
+    /// Optional folder membership. When set, the track is hidden from the main Library list.
+    var folderID: UUID?
+
     init(
         id: UUID = UUID(),
         fileName: String,
@@ -22,7 +25,8 @@ struct Track: Codable, Identifiable {
         importDate: Date = Date(),
         colorIndex: Int = 0,
         relativePath: String,
-        bookmarkData: Data? = nil
+        bookmarkData: Data? = nil,
+        folderID: UUID? = nil
     ) {
         self.id = id
         self.fileName = fileName
@@ -32,6 +36,7 @@ struct Track: Codable, Identifiable {
         self.colorIndex = colorIndex
         self.relativePath = relativePath
         self.bookmarkData = bookmarkData
+        self.folderID = folderID
     }
 
     /// Resolves the file URL — tries bookmark first, falls back to relative path for legacy tracks

@@ -17,12 +17,24 @@ enum PersistenceService {
         documentsDirectory.appendingPathComponent("library.json")
     }
 
+    static var foldersManifestURL: URL {
+        documentsDirectory.appendingPathComponent("folders.json")
+    }
+
     static var queueManifestURL: URL {
         documentsDirectory.appendingPathComponent("queue.json")
     }
 
     static var settingsURL: URL {
         documentsDirectory.appendingPathComponent("settings.json")
+    }
+
+    static var playbackStateURL: URL {
+        documentsDirectory.appendingPathComponent("playbackState.json")
+    }
+
+    static func deletePlaybackState() {
+        try? FileManager.default.removeItem(at: playbackStateURL)
     }
 
     // MARK: - Generic JSON Read/Write

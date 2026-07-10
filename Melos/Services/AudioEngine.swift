@@ -3,6 +3,10 @@ import Combine
 import Foundation
 import UIKit
 
+private struct PlaybackState: Codable {
+    let currentTrackID: UUID
+}
+
 class AudioEngine: NSObject, ObservableObject {
     // MARK: - Published State
 
@@ -75,8 +79,14 @@ class AudioEngine: NSObject, ObservableObject {
             return
         }
         qm.$items
-            .sink { [weak self] _ in
-                self?.cacheQueueData()
+            .sink { [weak self] newItems in
+                guard let self = self else { return }
+                self.cacheQueueData()
+                // If the currently playing track was removed from the queue, clear playback
+                if let current = self.currentTrack,
+                   !newItems.contains(where: { $0.trackID == current.id }) {
+                    self.stop()
+                }
             }
             .store(in: &cancellables)
 
@@ -166,9 +176,27 @@ class AudioEngine: NSObject, ObservableObject {
             duration = audioPlayer?.duration ?? 0
             isPlaying = playResult
 
+            PersistenceService.save(PlaybackState(currentTrackID: track.id), to: PersistenceService.playbackStateURL)
+
             startProgressUpdates()
         } catch {
         }
+    }
+
+    /// Restore the last-playing track so Now Playing isn't empty after a relaunch.
+    /// Does not start playback — track shows paused at 0:00 until the user hits play.
+    func restoreLastPlayingTrack() {
+        guard let lm = libraryManager, let qm = queueManager,
+              let state = PersistenceService.load(PlaybackState.self, from: PersistenceService.playbackStateURL) else {
+            return
+        }
+        guard let track = lm.track(for: state.currentTrackID),
+              qm.currentItem?.trackID == state.currentTrackID else {
+            PersistenceService.deletePlaybackState()
+            return
+        }
+        currentTrack = track
+        duration = track.duration
     }
 
     func playCurrentQueueItem() {
@@ -189,6 +217,8 @@ class AudioEngine: NSObject, ObservableObject {
 
     func togglePlayPause() {
         guard let player = audioPlayer else {
+            // No loaded audio (e.g., restored on launch) — start playback from the queue
+            playCurrentQueueItem()
             return
         }
         if player.isPlaying {
@@ -236,6 +266,7 @@ class AudioEngine: NSObject, ObservableObject {
         audioDataCache.removeAll()
         stopProgressUpdates()
         nowPlayingService?.clearNowPlayingInfo()
+        PersistenceService.deletePlaybackState()
     }
 
     // MARK: - Seeking

@@ -32,6 +32,8 @@ struct MelosApp: App {
                         audioEngine.skipInterval = TimeInterval(settings.skipIntervalSeconds)
                         service.updateSkipIntervals(TimeInterval(settings.skipIntervalSeconds))
                     }
+
+                    audioEngine.restoreLastPlayingTrack()
                 }
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .active {

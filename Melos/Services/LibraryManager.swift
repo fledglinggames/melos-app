@@ -3,15 +3,21 @@ import AVFoundation
 
 class LibraryManager: ObservableObject {
     @Published private(set) var tracks: [Track] = []
+    @Published private(set) var folders: [Folder] = []
 
     /// Tracks the next color index to assign to imported tracks (cycles through 7 colors)
     private var nextColorIndex: Int = 0
+    private var nextFolderColorIndex: Int = 0
 
     init() {
         loadLibrary()
+        loadFolders()
         // Set next color index based on existing track count
         if !tracks.isEmpty {
             nextColorIndex = tracks.count % TrackColor.allCases.count
+        }
+        if !folders.isEmpty {
+            nextFolderColorIndex = folders.count % TrackColor.allCases.count
         }
     }
 
@@ -22,8 +28,22 @@ class LibraryManager: ObservableObject {
         tracks.sorted { $0.importDate > $1.importDate }
     }
 
+    /// Tracks not assigned to any folder, sorted newest first
+    var libraryTracks: [Track] {
+        sortedTracks.filter { $0.folderID == nil }
+    }
+
     func track(for id: UUID) -> Track? {
         tracks.first { $0.id == id }
+    }
+
+    func folder(for id: UUID) -> Folder? {
+        folders.first { $0.id == id }
+    }
+
+    /// Tracks inside a folder, sorted newest first
+    func tracks(in folderID: UUID) -> [Track] {
+        sortedTracks.filter { $0.folderID == folderID }
     }
 
     // MARK: - Import
@@ -97,6 +117,64 @@ class LibraryManager: ObservableObject {
         saveLibrary()
     }
 
+    // MARK: - Folders
+
+    /// Creates a new folder at the top of the folders list.
+    @discardableResult
+    func createFolder(name: String) -> Folder {
+        let folder = Folder(name: name, colorIndex: nextFolderColorIndex)
+        nextFolderColorIndex = (nextFolderColorIndex + 1) % TrackColor.allCases.count
+        folders.insert(folder, at: 0)
+        saveFolders()
+        return folder
+    }
+
+    func renameFolder(_ folderID: UUID, to newName: String) {
+        guard let index = folders.firstIndex(where: { $0.id == folderID }) else { return }
+        folders[index].name = newName
+        saveFolders()
+    }
+
+    func updateFolderColor(_ folderID: UUID, colorIndex: Int) {
+        guard let index = folders.firstIndex(where: { $0.id == folderID }) else { return }
+        folders[index].colorIndex = colorIndex
+        saveFolders()
+    }
+
+    func moveFolderUp(_ folderID: UUID) {
+        guard let index = folders.firstIndex(where: { $0.id == folderID }), index > 0 else { return }
+        folders.swapAt(index, index - 1)
+        saveFolders()
+    }
+
+    func moveFolderDown(_ folderID: UUID) {
+        guard let index = folders.firstIndex(where: { $0.id == folderID }), index < folders.count - 1 else { return }
+        folders.swapAt(index, index + 1)
+        saveFolders()
+    }
+
+    /// Deletes a folder and moves its tracks back to the main Library list.
+    func deleteFolder(_ folderID: UUID) {
+        for i in tracks.indices where tracks[i].folderID == folderID {
+            tracks[i].folderID = nil
+        }
+        folders.removeAll { $0.id == folderID }
+        saveFolders()
+        saveLibrary()
+    }
+
+    func addTrack(_ trackID: UUID, toFolder folderID: UUID) {
+        guard let index = tracks.firstIndex(where: { $0.id == trackID }) else { return }
+        tracks[index].folderID = folderID
+        saveLibrary()
+    }
+
+    func removeTrackFromFolder(_ trackID: UUID) {
+        guard let index = tracks.firstIndex(where: { $0.id == trackID }) else { return }
+        tracks[index].folderID = nil
+        saveLibrary()
+    }
+
     // MARK: - Persistence
 
     private func loadLibrary() {
@@ -105,5 +183,13 @@ class LibraryManager: ObservableObject {
 
     private func saveLibrary() {
         PersistenceService.save(tracks, to: PersistenceService.libraryManifestURL)
+    }
+
+    private func loadFolders() {
+        folders = PersistenceService.load([Folder].self, from: PersistenceService.foldersManifestURL) ?? []
+    }
+
+    private func saveFolders() {
+        PersistenceService.save(folders, to: PersistenceService.foldersManifestURL)
     }
 }

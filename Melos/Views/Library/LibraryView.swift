@@ -1,7 +1,23 @@
 import SwiftUI
 
-struct IdentifiableUUID: Identifiable {
-    let id: UUID
+private enum ActiveSheet: Identifiable {
+    case documentPicker
+    case colorPicker(UUID)
+    case newFolder
+    case renameFolder(UUID)
+    case folderColorPicker(UUID)
+    case addToFolder(UUID)
+
+    var id: String {
+        switch self {
+        case .documentPicker: return "documentPicker"
+        case .colorPicker(let trackID): return "colorPicker-\(trackID)"
+        case .newFolder: return "newFolder"
+        case .renameFolder(let folderID): return "renameFolder-\(folderID)"
+        case .folderColorPicker(let folderID): return "folderColorPicker-\(folderID)"
+        case .addToFolder(let trackID): return "addToFolder-\(trackID)"
+        }
+    }
 }
 
 struct LibraryView: View {
@@ -9,53 +25,114 @@ struct LibraryView: View {
     @EnvironmentObject var libraryManager: LibraryManager
     @EnvironmentObject var queueManager: QueueManager
     @EnvironmentObject var audioEngine: AudioEngine
-    @State private var showingDocumentPicker = false
+    @State private var activeSheet: ActiveSheet?
+    @State private var folderPendingDeletion: UUID?
     @State private var isSelecting = false
     @State private var selectedIDs: Set<UUID> = []
     @State private var showDeleteConfirmation = false
-    @State private var colorPickerTrackID: IdentifiableUUID?
+
+    private var tracks: [Track] {
+        libraryManager.libraryTracks
+    }
+
+    private var folders: [Folder] {
+        libraryManager.folders
+    }
 
     var body: some View {
         NavigationView {
-            Group {
-                if libraryManager.sortedTracks.isEmpty {
-                    VStack(spacing: 16) {
-                        Image(systemName: "music.note")
-                            .font(.system(size: 48))
-                            .foregroundColor(.secondary)
-                        Text("No Music Yet")
-                            .font(.title3.weight(.medium))
-                        Text("Tap + to import MP3 files")
-                            .font(.subheadline)
-                            .foregroundColor(.secondary)
+            List {
+                if tracks.isEmpty && folders.isEmpty {
+                    Section {
+                        VStack(spacing: 16) {
+                            Image(systemName: "music.note")
+                                .font(.system(size: 48))
+                                .foregroundColor(.secondary)
+                            Text("No Music Yet")
+                                .font(.title3.weight(.medium))
+                            Text("Tap + to import MP3 files")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 40)
+                        .listRowSeparator(.hidden)
                     }
                 } else {
-                    List {
-                        ForEach(libraryManager.sortedTracks) { track in
-                            TrackRowView(
-                                track: track,
-                                isSelected: selectedIDs.contains(track.id),
-                                isSelecting: isSelecting,
-                                onTap: {
-                                    if isSelecting {
-                                        toggleSelection(track.id)
-                                    } else {
-                                        playTrack(track)
+                    if !tracks.isEmpty {
+                        Section {
+                            ForEach(tracks) { track in
+                                TrackRowView(
+                                    track: track,
+                                    isSelected: selectedIDs.contains(track.id),
+                                    isSelecting: isSelecting,
+                                    onTap: {
+                                        if isSelecting {
+                                            toggleSelection(track.id)
+                                        } else {
+                                            playTrack(track)
+                                        }
+                                    },
+                                    onAddToQueue: {
+                                        queueManager.addToQueue(trackID: track.id)
+                                    },
+                                    onChangeColor: {
+                                        activeSheet = .colorPicker(track.id)
+                                    },
+                                    onAddToFolder: {
+                                        activeSheet = .addToFolder(track.id)
                                     }
-                                },
-                                onAddToQueue: {
-                                    queueManager.addToQueue(trackID: track.id)
-                                },
-                                onChangeColor: {
-                                    colorPickerTrackID = IdentifiableUUID(id: track.id)
-                                }
-                            )
+                                )
+                            }
+                            .onDelete(perform: deleteTracks)
                         }
-                        .onDelete(perform: deleteTracks)
                     }
-                    .listStyle(.plain)
+
+                    Section {
+                        if folders.isEmpty {
+                            Text("No folders yet.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        } else {
+                            ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
+                                ZStack {
+                                    NavigationLink {
+                                        FolderView(folderID: folder.id, selectedTab: $selectedTab)
+                                    } label: {
+                                        EmptyView()
+                                    }
+                                    .opacity(0)
+
+                                    FolderRowView(
+                                        folder: folder,
+                                        trackCount: libraryManager.tracks(in: folder.id).count,
+                                        canMoveUp: index > 0,
+                                        canMoveDown: index < folders.count - 1,
+                                        onRename: { activeSheet = .renameFolder(folder.id) },
+                                        onChangeColor: { activeSheet = .folderColorPicker(folder.id) },
+                                        onMoveUp: { libraryManager.moveFolderUp(folder.id) },
+                                        onMoveDown: { libraryManager.moveFolderDown(folder.id) },
+                                        onDelete: { folderPendingDeletion = folder.id }
+                                    )
+                                }
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text("Folders")
+                            Spacer()
+                            Button {
+                                activeSheet = .newFolder
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.body)
+                            }
+                        }
+                        .textCase(nil)
+                    }
                 }
             }
+            .listStyle(.plain)
             .navigationTitle("Library")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -89,29 +166,73 @@ struct LibraryView: View {
                         .disabled(selectedIDs.isEmpty)
                     } else {
                         Button {
-                            showingDocumentPicker = true
+                            activeSheet = .documentPicker
                         } label: {
                             Image(systemName: "plus")
                         }
                     }
                 }
             }
-            .sheet(isPresented: $showingDocumentPicker) {
-                DocumentPickerView { urls in
-                    libraryManager.importTracks(from: urls)
-                }
-            }
-            .sheet(item: $colorPickerTrackID) { wrapper in
-                if let track = libraryManager.track(for: wrapper.id) {
-                    ColorPickerSheet(
-                        currentColorIndex: track.colorIndex,
-                        onSelect: { newIndex in
-                            libraryManager.updateTrackColor(wrapper.id, colorIndex: newIndex)
-                            colorPickerTrackID = nil
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .documentPicker:
+                    DocumentPickerView { urls in
+                        libraryManager.importTracks(from: urls)
+                    }
+                case .colorPicker(let trackID):
+                    if let track = libraryManager.track(for: trackID) {
+                        ColorPickerSheet(
+                            currentColorIndex: track.colorIndex,
+                            onSelect: { newIndex in
+                                libraryManager.updateTrackColor(trackID, colorIndex: newIndex)
+                                activeSheet = nil
+                            },
+                            onCancel: { activeSheet = nil }
+                        )
+                    }
+                case .newFolder:
+                    FolderNameSheet(
+                        title: "New Folder",
+                        initialName: "",
+                        confirmLabel: "Create",
+                        onConfirm: { name in
+                            libraryManager.createFolder(name: name)
+                            activeSheet = nil
                         },
-                        onCancel: {
-                            colorPickerTrackID = nil
-                        }
+                        onCancel: { activeSheet = nil }
+                    )
+                case .renameFolder(let folderID):
+                    if let folder = libraryManager.folder(for: folderID) {
+                        FolderNameSheet(
+                            title: "Rename Folder",
+                            initialName: folder.name,
+                            confirmLabel: "Rename",
+                            onConfirm: { name in
+                                libraryManager.renameFolder(folderID, to: name)
+                                activeSheet = nil
+                            },
+                            onCancel: { activeSheet = nil }
+                        )
+                    }
+                case .folderColorPicker(let folderID):
+                    if let folder = libraryManager.folder(for: folderID) {
+                        ColorPickerSheet(
+                            currentColorIndex: folder.colorIndex,
+                            onSelect: { newIndex in
+                                libraryManager.updateFolderColor(folderID, colorIndex: newIndex)
+                                activeSheet = nil
+                            },
+                            onCancel: { activeSheet = nil }
+                        )
+                    }
+                case .addToFolder(let trackID):
+                    FolderPickerSheet(
+                        folders: libraryManager.folders,
+                        onSelect: { folderID in
+                            libraryManager.addTrack(trackID, toFolder: folderID)
+                            activeSheet = nil
+                        },
+                        onCancel: { activeSheet = nil }
                     )
                 }
             }
@@ -128,16 +249,30 @@ struct LibraryView: View {
             } message: {
                 Text("This will permanently delete \(selectedIDs.count) track\(selectedIDs.count == 1 ? "" : "s").")
             }
+            .alert(
+                "Delete folder?",
+                isPresented: Binding(
+                    get: { folderPendingDeletion != nil },
+                    set: { if !$0 { folderPendingDeletion = nil } }
+                ),
+                presenting: folderPendingDeletion
+            ) { folderID in
+                Button("Cancel", role: .cancel) { folderPendingDeletion = nil }
+                Button("Delete", role: .destructive) {
+                    libraryManager.deleteFolder(folderID)
+                    folderPendingDeletion = nil
+                }
+            } message: { _ in
+                Text("This will put all the songs back in the Library list.")
+            }
         }
         .navigationViewStyle(.stack)
     }
 
     private func playTrack(_ track: Track) {
-        // If the track is already in the queue, jump to it
         if let existingIndex = queueManager.items.firstIndex(where: { $0.trackID == track.id }) {
             queueManager.jumpTo(index: existingIndex)
         } else {
-            // Otherwise append it and jump to the end
             queueManager.addToQueue(trackID: track.id)
             queueManager.jumpTo(index: queueManager.count - 1)
         }
@@ -154,9 +289,9 @@ struct LibraryView: View {
     }
 
     private func deleteTracks(at offsets: IndexSet) {
-        let sorted = libraryManager.sortedTracks
+        let list = tracks
         for index in offsets {
-            let track = sorted[index]
+            let track = list[index]
             queueManager.removeItems(forTrackID: track.id)
             libraryManager.deleteTrack(track)
         }

@@ -7,6 +7,8 @@ struct TrackRowView: View {
     let onTap: () -> Void
     let onAddToQueue: () -> Void
     let onChangeColor: () -> Void
+    var onAddToFolder: (() -> Void)? = nil
+    var onRemoveFromFolder: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -51,6 +53,21 @@ struct TrackRowView: View {
                         onChangeColor()
                     } label: {
                         Label("Change Color", systemImage: "paintpalette")
+                    }
+                    if let onAddToFolder = onAddToFolder {
+                        Button {
+                            onAddToFolder()
+                        } label: {
+                            Label("Add to Folder", systemImage: "folder.badge.plus")
+                        }
+                    }
+                    if let onRemoveFromFolder = onRemoveFromFolder {
+                        Divider()
+                        Button {
+                            onRemoveFromFolder()
+                        } label: {
+                            Label("Remove from Folder", systemImage: "folder.badge.minus")
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis")
