@@ -48,6 +48,7 @@ struct FolderView: View {
                             track: track,
                             isSelected: false,
                             isSelecting: false,
+                            isUnavailable: libraryManager.unavailableTrackIDs.contains(track.id),
                             onTap: {
                                 playTrack(track)
                             },

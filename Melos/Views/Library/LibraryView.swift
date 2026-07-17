@@ -30,6 +30,7 @@ struct LibraryView: View {
     @State private var isSelecting = false
     @State private var selectedIDs: Set<UUID> = []
     @State private var showDeleteConfirmation = false
+    @State private var importSummary: LibraryManager.ImportResult?
 
     private var tracks: [Track] {
         libraryManager.libraryTracks
@@ -66,6 +67,7 @@ struct LibraryView: View {
                                     track: track,
                                     isSelected: selectedIDs.contains(track.id),
                                     isSelecting: isSelecting,
+                                    isUnavailable: libraryManager.unavailableTrackIDs.contains(track.id),
                                     onTap: {
                                         if isSelecting {
                                             toggleSelection(track.id)
@@ -134,6 +136,14 @@ struct LibraryView: View {
             }
             .listStyle(.plain)
             .navigationTitle("Library")
+            .onChange(of: audioEngine.relinkRequested) { requested in
+                guard requested else { return }
+                audioEngine.relinkRequested = false
+                // Let the alert finish dismissing before presenting the picker sheet
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    activeSheet = .documentPicker
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     if isSelecting {
@@ -177,7 +187,11 @@ struct LibraryView: View {
                 switch sheet {
                 case .documentPicker:
                     DocumentPickerView { urls in
-                        libraryManager.importTracks(from: urls)
+                        let result = libraryManager.importTracks(from: urls)
+                        // Plain imports stay silent; surface re-links and failures
+                        if result.relinkedCount > 0 || result.failedCount > 0 {
+                            importSummary = result
+                        }
                     }
                 case .colorPicker(let trackID):
                     if let track = libraryManager.track(for: trackID) {
@@ -265,8 +279,34 @@ struct LibraryView: View {
             } message: { _ in
                 Text("This will put all the songs back in the Library list.")
             }
+            .alert(
+                "Import Finished",
+                isPresented: Binding(
+                    get: { importSummary != nil },
+                    set: { if !$0 { importSummary = nil } }
+                ),
+                presenting: importSummary
+            ) { _ in
+                Button("OK", role: .cancel) {}
+            } message: { summary in
+                Text(importSummaryMessage(summary))
+            }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func importSummaryMessage(_ summary: LibraryManager.ImportResult) -> String {
+        var lines: [String] = []
+        if summary.importedCount > 0 {
+            lines.append("Added \(summary.importedCount) new song\(summary.importedCount == 1 ? "" : "s").")
+        }
+        if summary.relinkedCount > 0 {
+            lines.append("Re-linked \(summary.relinkedCount) existing song\(summary.relinkedCount == 1 ? "" : "s") — colors, folders, and order were kept.")
+        }
+        if summary.failedCount > 0 {
+            lines.append("\(summary.failedCount) file\(summary.failedCount == 1 ? "" : "s") couldn't be imported.")
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func playTrack(_ track: Track) {

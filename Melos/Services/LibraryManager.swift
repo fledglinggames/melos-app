@@ -5,6 +5,11 @@ class LibraryManager: ObservableObject {
     @Published private(set) var tracks: [Track] = []
     @Published private(set) var folders: [Folder] = []
 
+    /// Tracks whose file can no longer be reached (bookmark invalidated by a device
+    /// restore, or the file was moved/deleted in Files). Re-importing the same file
+    /// re-links these entries instead of creating duplicates.
+    @Published private(set) var unavailableTrackIDs: Set<UUID> = []
+
     /// Tracks the next color index to assign to imported tracks (cycles through 7 colors)
     private var nextColorIndex: Int = 0
     private var nextFolderColorIndex: Int = 0
@@ -19,6 +24,7 @@ class LibraryManager: ObservableObject {
         if !folders.isEmpty {
             nextFolderColorIndex = folders.count % TrackColor.allCases.count
         }
+        refreshAvailability()
     }
 
     // MARK: - Computed
@@ -46,32 +52,117 @@ class LibraryManager: ObservableObject {
         sortedTracks.filter { $0.folderID == folderID }
     }
 
-    // MARK: - Import
+    // MARK: - File Availability
 
-    func importTracks(from urls: [URL]) {
-        for url in urls {
-            importSingleTrack(from: url)
+    /// Re-checks every track's file, marking unreachable ones and refreshing any
+    /// bookmarks iOS reports as stale.
+    func refreshAvailability() {
+        var unavailable = Set<UUID>()
+        var refreshedStaleBookmark = false
+
+        for index in tracks.indices {
+            guard let resolved = tracks[index].resolveFile() else {
+                unavailable.insert(tracks[index].id)
+                continue
+            }
+            guard resolved.needsSecurityScope else { continue }
+
+            let accessing = resolved.url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { resolved.url.stopAccessingSecurityScopedResource() }
+            }
+
+            if (try? resolved.url.checkResourceIsReachable()) != true {
+                unavailable.insert(tracks[index].id)
+            } else if resolved.isStale, let fresh = try? resolved.url.bookmarkData() {
+                tracks[index].bookmarkData = fresh
+                refreshedStaleBookmark = true
+            }
+        }
+
+        unavailableTrackIDs = unavailable
+        if refreshedStaleBookmark {
+            saveLibrary()
         }
     }
 
-    private func importSingleTrack(from sourceURL: URL) {
+    /// Called when playback discovers a track's file can't be read.
+    func markUnavailable(_ trackID: UUID) {
+        unavailableTrackIDs.insert(trackID)
+    }
+
+    /// Re-creates a track's bookmark from a freshly resolved URL (stale bookmark refresh).
+    func refreshBookmark(for trackID: UUID, from url: URL) {
+        guard let index = tracks.firstIndex(where: { $0.id == trackID }) else { return }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessing { url.stopAccessingSecurityScopedResource() }
+        }
+        guard let fresh = try? url.bookmarkData() else { return }
+        tracks[index].bookmarkData = fresh
+        saveLibrary()
+    }
+
+    // MARK: - Import
+
+    struct ImportResult: Identifiable {
+        let id = UUID()
+        var importedCount = 0
+        var relinkedCount = 0
+        var failedCount = 0
+    }
+
+    @discardableResult
+    func importTracks(from urls: [URL]) -> ImportResult {
+        var result = ImportResult()
+        for url in urls {
+            switch importSingleTrack(from: url) {
+            case .imported: result.importedCount += 1
+            case .relinked: result.relinkedCount += 1
+            case .failed: result.failedCount += 1
+            }
+        }
+        return result
+    }
+
+    private enum ImportOutcome {
+        case imported
+        case relinked
+        case failed
+    }
+
+    private func importSingleTrack(from sourceURL: URL) -> ImportOutcome {
         let accessing = sourceURL.startAccessingSecurityScopedResource()
         defer {
             if accessing { sourceURL.stopAccessingSecurityScopedResource() }
         }
 
-        // Create a security-scoped bookmark so we can access this file across launches
-        let bookmarkData = try? sourceURL.bookmarkData(
-            options: .minimalBookmark,
+        // Create a security-scoped bookmark so we can access this file across launches.
+        // Full (non-minimal) bookmarks survive file moves/renames within Files.
+        guard let bookmarkData = try? sourceURL.bookmarkData(
+            options: [],
             includingResourceValuesForKeys: nil,
             relativeTo: nil
-        )
+        ) else {
+            return .failed
+        }
+
+        let fileName = sourceURL.lastPathComponent
+
+        // Repair path: if this file matches a track whose file went missing (e.g. a
+        // device restore invalidated its bookmark), re-link that track in place —
+        // keeping its color, folder, and position — instead of creating a duplicate.
+        if let index = tracks.firstIndex(where: { unavailableTrackIDs.contains($0.id) && $0.fileName == fileName }) {
+            tracks[index].bookmarkData = bookmarkData
+            unavailableTrackIDs.remove(tracks[index].id)
+            saveLibrary()
+            return .relinked
+        }
 
         // Extract duration from the original file
         let asset = AVURLAsset(url: sourceURL)
         let duration = CMTimeGetSeconds(asset.duration)
 
-        let fileName = sourceURL.lastPathComponent
         let title = sourceURL.deletingPathExtension().lastPathComponent
 
         let track = Track(
@@ -86,6 +177,7 @@ class LibraryManager: ObservableObject {
         nextColorIndex = (nextColorIndex + 1) % TrackColor.allCases.count
         tracks.append(track)
         saveLibrary()
+        return .imported
     }
 
     // MARK: - Delete
@@ -96,6 +188,7 @@ class LibraryManager: ObservableObject {
             PersistenceService.deleteMusicFile(relativePath: track.relativePath)
         }
         tracks.removeAll { $0.id == track.id }
+        unavailableTrackIDs.remove(track.id)
         saveLibrary()
     }
 
@@ -106,6 +199,7 @@ class LibraryManager: ObservableObject {
             }
         }
         tracks.removeAll { ids.contains($0.id) }
+        unavailableTrackIDs.subtract(ids)
         saveLibrary()
     }
 

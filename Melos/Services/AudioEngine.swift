@@ -7,6 +7,12 @@ private struct PlaybackState: Codable {
     let currentTrackID: UUID
 }
 
+struct PlaybackAlert: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+}
+
 class AudioEngine: NSObject, ObservableObject {
     // MARK: - Published State
 
@@ -14,6 +20,13 @@ class AudioEngine: NSObject, ObservableObject {
     @Published private(set) var currentTime: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var currentTrack: Track?
+
+    /// Set when playback fails, so the UI can explain instead of failing silently.
+    @Published var playbackAlert: PlaybackAlert?
+
+    /// Set by the playback alert's Relink button; LibraryView observes this and
+    /// opens the document picker so the user can re-select the missing file.
+    @Published var relinkRequested = false
 
     // MARK: - Dependencies (set after init)
 
@@ -116,8 +129,14 @@ class AudioEngine: NSObject, ObservableObject {
                 continue
             }
 
-            let fileURL = track.fileURL
-            let accessing = track.usesBookmark ? fileURL.startAccessingSecurityScopedResource() : false
+            // Skip unreachable files here without alerting — play(track:) surfaces
+            // the error when the user actually tries to play one.
+            guard let resolved = track.resolveFile() else {
+                continue
+            }
+
+            let fileURL = resolved.url
+            let accessing = resolved.needsSecurityScope ? fileURL.startAccessingSecurityScopedResource() : false
             defer {
                 if accessing { fileURL.stopAccessingSecurityScopedResource() }
             }
@@ -133,28 +152,40 @@ class AudioEngine: NSObject, ObservableObject {
     // MARK: - Playback Controls
 
     func play(track: Track) {
+        // Stop previous player
+        if let prev = audioPlayer {
+            prev.stop()
+        }
+
+        // Release previous security-scoped resource BEFORE reassigning
+        if let prevURL = currentFileURL {
+            prevURL.stopAccessingSecurityScopedResource()
+        }
+        currentFileURL = nil
+
+        guard let resolved = track.resolveFile() else {
+            libraryManager?.markUnavailable(track.id)
+            playbackAlert = PlaybackAlert(
+                title: "Can't Play “\(track.title)”",
+                message: "The audio file couldn't be found. This can happen after restoring your iPhone from a backup, or if the file was moved or deleted in Files.\n\nThe Relink button will take you to the Library. Re-select the file for “\(track.title)” to relink it."
+            )
+            return
+        }
+
+        let fileURL = resolved.url
+
+        // For bookmark-based tracks, start accessing the security-scoped resource
+        if resolved.needsSecurityScope {
+            _ = fileURL.startAccessingSecurityScopedResource()
+            currentFileURL = fileURL
+        }
+
+        // iOS asked us to re-create this bookmark — do it while we hold access
+        if resolved.isStale {
+            libraryManager?.refreshBookmark(for: track.id, from: fileURL)
+        }
+
         do {
-            // Stop previous player
-            if let prev = audioPlayer {
-                prev.stop()
-            }
-
-            // Release previous security-scoped resource BEFORE reassigning
-            if let prevURL = currentFileURL {
-                prevURL.stopAccessingSecurityScopedResource()
-            }
-
-            // For bookmark-based tracks, start accessing the security-scoped resource
-            let fileURL = track.fileURL
-
-            if track.usesBookmark {
-                let accessGranted = fileURL.startAccessingSecurityScopedResource()
-                if !accessGranted {
-                    // Access denied — cannot play this track
-                }
-            }
-            currentFileURL = track.usesBookmark ? fileURL : nil
-
             // Load audio data — prefer cache, fallback to direct read
             let audioData: Data
             if let cached = audioDataCache[track.id] {
@@ -180,6 +211,11 @@ class AudioEngine: NSObject, ObservableObject {
 
             startProgressUpdates()
         } catch {
+            libraryManager?.markUnavailable(track.id)
+            playbackAlert = PlaybackAlert(
+                title: "Can't Play “\(track.title)”",
+                message: "The file couldn't be read (\(error.localizedDescription)).\n\nThe Relink button will take you to the Library. Re-select the file for “\(track.title)” to relink it."
+            )
         }
     }
 
@@ -333,6 +369,8 @@ class AudioEngine: NSObject, ObservableObject {
             isPlaying = player.isPlaying
             currentTime = player.currentTime
         }
+        // Files may have moved/changed while backgrounded — re-check reachability
+        libraryManager?.refreshAvailability()
         // Refresh cache when returning to foreground (re-gains file access)
         cacheQueueData()
     }

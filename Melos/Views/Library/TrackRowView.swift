@@ -4,6 +4,7 @@ struct TrackRowView: View {
     let track: Track
     let isSelected: Bool
     let isSelecting: Bool
+    var isUnavailable: Bool = false
     let onTap: () -> Void
     let onAddToQueue: () -> Void
     let onChangeColor: () -> Void
@@ -29,9 +30,16 @@ struct TrackRowView: View {
                         .font(.body.weight(.medium))
                         .lineLimit(1)
 
-                    Text(formatDuration(track.duration))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    if isUnavailable {
+                        Label("File not found — re-import to re-link", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                            .lineLimit(1)
+                    } else {
+                        Text(formatDuration(track.duration))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
 
                 Spacer()

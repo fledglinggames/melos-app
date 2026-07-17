@@ -39,32 +39,35 @@ struct Track: Codable, Identifiable {
         self.folderID = folderID
     }
 
-    /// Resolves the file URL — tries bookmark first, falls back to relative path for legacy tracks
-    var fileURL: URL {
+    /// Result of resolving a track's file location.
+    struct ResolvedFile {
+        let url: URL
+        /// The bookmark resolved but should be re-created from the resolved URL.
+        let isStale: Bool
+        /// The URL is outside our sandbox and requires startAccessingSecurityScopedResource().
+        let needsSecurityScope: Bool
+    }
+
+    /// Resolves the file URL — bookmark first, relative path for legacy copied tracks.
+    /// Returns nil when the file can't be located (e.g. bookmarks invalidated by a
+    /// device restore, or the file was moved/deleted in Files).
+    func resolveFile() -> ResolvedFile? {
         if let data = bookmarkData {
-            if let url = resolveBookmark(data) {
-                return url
+            var isStale = false
+            guard let url = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &isStale) else {
+                return nil
             }
+            return ResolvedFile(url: url, isStale: isStale, needsSecurityScope: true)
         }
+        guard !relativePath.isEmpty else { return nil }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent(relativePath)
+        let url = docs.appendingPathComponent(relativePath)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return ResolvedFile(url: url, isStale: false, needsSecurityScope: false)
     }
 
     /// Whether this track uses a bookmark (reference) vs a copied file
     var usesBookmark: Bool {
         bookmarkData != nil
-    }
-
-    private func resolveBookmark(_ data: Data) -> URL? {
-        var isStale = false
-        do {
-            let url = try URL(
-                resolvingBookmarkData: data,
-                bookmarkDataIsStale: &isStale
-            )
-            return url
-        } catch {
-            return nil
-        }
     }
 }
