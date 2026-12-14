@@ -51,6 +51,25 @@ class AudioEngine: NSObject, ObservableObject {
 
     var nowPlayingService: NowPlayingService?
 
+    // MARK: - Play History
+
+    /// Log of counted plays. Nothing displays it; see PlayHistoryService.
+    let playHistory = PlayHistoryService()
+
+    /// Counts a play once 15 seconds of a pass have been heard. Fed by the playback
+    /// transitions below; one pass per play(track:) / restart.
+    private let playCounter = PlayCounter()
+
+    override init() {
+        super.init()
+        playCounter.onPlayCounted = { [weak self] track in
+            self?.playHistory.record(track)
+        }
+        playCounter.isAudioPlaying = { [weak self] in
+            self?.audioPlayer?.isPlaying ?? false
+        }
+    }
+
     deinit {
         displayLink?.invalidate()
         NotificationCenter.default.removeObserver(self)
@@ -152,6 +171,9 @@ class AudioEngine: NSObject, ObservableObject {
     // MARK: - Playback Controls
 
     func play(track: Track) {
+        // Close the play-count pass for whatever was playing before
+        playCounter.endPass()
+
         // Stop previous player
         if let prev = audioPlayer {
             prev.stop()
@@ -207,6 +229,11 @@ class AudioEngine: NSObject, ObservableObject {
             duration = audioPlayer?.duration ?? 0
             isPlaying = playResult
 
+            playCounter.beginPass(track)
+            if playResult {
+                playCounter.playbackResumed()
+            }
+
             PersistenceService.save(PlaybackState(currentTrackID: track.id), to: PersistenceService.playbackStateURL)
 
             startProgressUpdates()
@@ -260,9 +287,13 @@ class AudioEngine: NSObject, ObservableObject {
         if player.isPlaying {
             player.pause()
             isPlaying = false
+            playCounter.playbackPaused()
         } else {
             let result = player.play()
             isPlaying = result
+            if result {
+                playCounter.playbackResumed()
+            }
         }
         updateNowPlayingState()
     }
@@ -270,12 +301,16 @@ class AudioEngine: NSObject, ObservableObject {
     func pause() {
         audioPlayer?.pause()
         isPlaying = false
+        playCounter.playbackPaused()
         updateNowPlayingState()
     }
 
     func resume() {
         let result = audioPlayer?.play() ?? false
         isPlaying = result
+        if result {
+            playCounter.playbackResumed()
+        }
         updateNowPlayingState()
     }
 
@@ -291,6 +326,7 @@ class AudioEngine: NSObject, ObservableObject {
     }
 
     func stop() {
+        playCounter.endPass()
         audioPlayer?.stop()
         audioPlayer = nil
         currentFileURL?.stopAccessingSecurityScopedResource()
@@ -338,9 +374,20 @@ class AudioEngine: NSObject, ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + doubleTapThreshold) { [weak self] in
                 guard let self = self else { return }
                 if self.lastSkipBackwardTime == capturedTime {
-                    self.seek(to: 0)
+                    self.restartCurrentTrack()
                 }
             }
+        }
+    }
+
+    /// Restarts the current track from the top. Like the queue looping back to a
+    /// track, this is a fresh pass for play counting.
+    func restartCurrentTrack() {
+        guard let player = audioPlayer, let track = currentTrack else { return }
+        seek(to: 0)
+        playCounter.beginPass(track)
+        if player.isPlaying {
+            playCounter.playbackResumed()
         }
     }
 
@@ -368,6 +415,7 @@ class AudioEngine: NSObject, ObservableObject {
         if let player = audioPlayer {
             isPlaying = player.isPlaying
             currentTime = player.currentTime
+            playCounter.syncPlayback(isPlaying: player.isPlaying)
         }
         // Files may have moved/changed while backgrounded — re-check reachability
         libraryManager?.refreshAvailability()
@@ -414,18 +462,25 @@ class AudioEngine: NSObject, ObservableObject {
             return
         }
 
-        switch type {
-        case .began:
-            isPlaying = false
-        case .ended:
-            if let optionsValue = info[AVAudioSessionInterruptionOptionKey] as? UInt {
-                let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
-                if options.contains(.shouldResume) {
-                    resume()
+        // Audio session notifications aren't guaranteed to arrive on the main thread;
+        // published state and the play counter's timer must be touched from main.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            switch type {
+            case .began:
+                // The system has already paused the player
+                self.isPlaying = false
+                self.playCounter.playbackPaused()
+            case .ended:
+                if let optionsValue = info[AVAudioSessionInterruptionOptionKey] as? UInt {
+                    let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
+                    if options.contains(.shouldResume) {
+                        self.resume()
+                    }
                 }
+            @unknown default:
+                break
             }
-        @unknown default:
-            break
         }
     }
 
@@ -437,7 +492,10 @@ class AudioEngine: NSObject, ObservableObject {
         }
 
         if reason == .oldDeviceUnavailable {
-            pause()
+            // Route changes are posted on a secondary thread
+            DispatchQueue.main.async { [weak self] in
+                self?.pause()
+            }
         }
     }
 }
@@ -447,6 +505,7 @@ class AudioEngine: NSObject, ObservableObject {
 extension AudioEngine: AVAudioPlayerDelegate {
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         isPlaying = false
+        playCounter.endPass()
 
         // Re-activate audio session to be safe before next track
         let session = AVAudioSession.sharedInstance()
@@ -460,5 +519,6 @@ extension AudioEngine: AVAudioPlayerDelegate {
 
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         isPlaying = false
+        playCounter.playbackPaused()
     }
 }

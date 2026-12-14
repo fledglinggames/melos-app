@@ -33,6 +33,11 @@ enum PersistenceService {
         documentsDirectory.appendingPathComponent("playbackState.json")
     }
 
+    /// Log of counted plays (see PlayHistoryService). Never read by the UI.
+    static var playHistoryURL: URL {
+        documentsDirectory.appendingPathComponent("playHistory.json")
+    }
+
     static func deletePlaybackState() {
         try? FileManager.default.removeItem(at: playbackStateURL)
     }
